@@ -1,0 +1,306 @@
+PRODUCT REQUIREMENTS DOCUMENT
+Project: Brain-Controlled Word Keyboard (Custom ML Pipeline)
+1. Objective
+
+Build a complete training and deployment pipeline to:
+
+Load Muse 2 EEG CSV files (flat folder structure, labeled by filename).
+
+Extract features using the exact same features() FFT-based DSP function used in runtime.
+
+Train a small dense neural network classifier (4 classes: blink, left, right, background).
+
+Validate using leave-one-file-out per class (train on 4 files, validate on 1).
+
+Report accuracy metrics.
+
+Export the trained model to TensorFlow Lite.
+
+Integrate into existing pygame keyboard runtime.
+
+The system must:
+
+Use 2-second windows
+
+Use 50% overlap (1-second step)
+
+Use 512 samples per window (256 Hz × 2 sec)
+
+Output 65 features per window
+
+Be implemented in a single script
+
+2. Dataset Structure
+
+Flat folder structure:
+
+cursorselection_data/
+    blinking_1.csv
+    blinking_2.csv
+    blinking_3.csv
+    blinking_4.csv
+    blinking_5.csv
+    left_1.csv
+    ...
+    right_1.csv
+    ...
+    background_1.csv
+    ...
+
+
+Class label must be inferred from filename:
+
+"blink" → class 0
+
+"right" → class 1
+
+"left" → class 2
+
+"background" → class 3
+
+3. Training Pipeline Requirements
+
+Create a single script:
+
+train_and_export_model.py
+
+
+This script must perform:
+
+Step 1 — Load CSV
+
+For each CSV:
+
+Read only EEG rows
+
+Extract raw channels:
+
+TP9_RAW
+AF7_RAW
+AF8_RAW
+TP10_RAW
+
+
+Use sampling rate = 256 Hz
+
+Ignore artifact flags
+
+Return numpy array of shape:
+
+(4, n_samples)
+
+Step 2 — Sliding Window Segmentation
+
+Parameters:
+
+WINDOW_SIZE = 2.0 seconds
+STEP_SIZE = 1.0 seconds
+FS = 256
+SAMPLES_PER_WINDOW = 512
+
+
+For each CSV:
+
+Slide 512-sample windows
+
+Step forward 256 samples
+
+Drop incomplete trailing windows
+
+Step 3 — Feature Extraction
+
+For each window:
+
+Flatten into 1D
+
+Call the exact features() function from runtime
+
+Extract first 65 features
+
+Convert to float32
+
+Final dataset:
+
+X shape: (N_windows, 65)
+y shape: (N_windows,)
+
+Step 4 — Leave-One-File-Out Validation
+
+For each class:
+
+Use first 4 files for training
+
+Use 5th file for validation
+
+Combine across classes:
+
+Training set:
+
+4 blink + 4 left + 4 right + 4 background
+
+
+Validation set:
+
+1 blink + 1 left + 1 right + 1 background
+
+Step 5 — Model Architecture
+
+Use TensorFlow (not Keras sequential shortcuts; build explicitly).
+
+Model architecture:
+
+Input: 65
+Dense(32, activation='relu')
+Dropout(0.2)
+Dense(16, activation='relu')
+Dense(4, activation='softmax')
+
+Loss:
+
+SparseCategoricalCrossentropy
+
+
+Optimizer:
+
+Adam (learning_rate=0.001)
+
+
+Metrics:
+
+accuracy
+
+
+Train for:
+
+50 epochs
+batch_size = 32
+EarlyStopping(patience=8, restore_best_weights=True)
+
+Step 6 — Evaluation
+
+After training:
+
+Print:
+
+Training accuracy
+
+Validation accuracy
+
+Confusion matrix (validation set only)
+
+Format clearly.
+
+Step 7 — Export to TFLite
+
+After training:
+
+Save full TensorFlow model
+
+Convert to TFLite
+
+Save as:
+
+brain_keyboard_model.tflite
+
+
+Use default float32 conversion.
+
+4. Runtime Modifications Required
+
+In your existing virtualkeyboard.py script:
+
+🔧 Fix Sample Count Bug
+
+Replace:
+
+for i in range (2000 // 4):
+
+
+With:
+
+for i in range(512):
+
+
+Because:
+
+2 seconds × 256 Hz = 512 samples
+
+You already remove auxiliary channel
+
+You want 512 time points × 4 channels
+
+🔧 Keep Feature Extraction Identical
+
+Do NOT modify:
+
+all_samples = features(all_samples)
+input_samples = np.array(all_samples[:65], dtype=np.float32)
+
+
+This guarantees training and runtime match.
+
+🔧 Update Model Path
+
+Set:
+
+model_path = "brain_keyboard_model.tflite"
+
+5. Expected Performance Targets
+
+Minimum acceptable validation accuracy:
+
+Overall accuracy ≥ 75%
+
+Blink accuracy ≥ 90%
+
+Left/right ≥ 65%
+
+If below this:
+
+Investigate confusion matrix
+
+Likely left vs right confusion
+
+6. Deliverables
+
+The script must output:
+
+Accuracy metrics
+
+Confusion matrix
+
+Saved TensorFlow model
+
+Saved .tflite model
+
+7. Out of Scope
+
+ICA
+
+Wavelet denoising
+
+ACT/chirplet features
+
+MNE preprocessing
+
+Temporal smoothing
+
+Cooldown logic
+
+Majority voting
+
+These are intentionally excluded to match Youssef’s minimal architecture.
+
+8. Success Criteria
+
+The project is considered successful if:
+
+The trained TFLite model loads in pygame runtime
+
+Left/right/blink control moves selector reliably
+
+Word selection via blink works
+
+No runtime crashes
+
+Real-time inference under 100ms per window
