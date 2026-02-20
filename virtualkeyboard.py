@@ -23,6 +23,7 @@ words = ["who", "what", "where", "when", "why", "how"]
 word_width = 90   # width of each word cell (enough for "where")
 selector_width = 5
 
+
 # OSC streaming configuration
 IP = "0.0.0.0"
 OSC_PORT = 5000
@@ -44,11 +45,21 @@ def get_local_ip():
 
 
 def eeg_handler(address, *args):
-    """Receive one raw EEG sample from Mind Monitor via OSC."""
+    """Receive one raw EEG sample from Mind Monitor via OSC.
+
+    Accepts any OSC path ending in /eeg (e.g. /muse/eeg, /person1/eeg).
+    Called by the default dispatcher handler which filters by path suffix.
+    """
     sample = list(args[:4])  # TP9, AF7, AF8, TP10
     sample_buffer.append(sample)
     if len(sample_buffer) >= 512:
         sample_event.set()
+
+
+def osc_default_handler(address, *args):
+    """Route any OSC path ending in /eeg to the EEG handler."""
+    if address.lower().endswith("/eeg"):
+        eeg_handler(address, *args)
 
 
 def speak_word(word):
@@ -162,8 +173,7 @@ print(output_details)
 
 # Start OSC server to receive EEG from Mind Monitor
 disp = dispatcher.Dispatcher()
-disp.map("/muse/eeg", eeg_handler)
-disp.map("/person1/eeg", eeg_handler)  # Mind Monitor may use this path instead
+disp.set_default_handler(osc_default_handler)
 server = osc_server.ThreadingOSCUDPServer((IP, OSC_PORT), disp)
 server_thread = threading.Thread(target=server.serve_forever, daemon=True)
 server_thread.start()
@@ -193,71 +203,74 @@ pygame.display.flip()
 # Audio test: speak once at startup to verify TTS works
 speak_word("Virtual keyboard ready")
 
-while True:
+first_window = True
+running = True
 
-    # Declares and initalizes variables that will track EEG activity
-    back_nr = left_nr = right_nr = blink_nr = uncertain_nr = 0
-    
-    # Makes background screen white
-    screen.fill(white)
+while running:
 
-    for iter in range (nr_samples):                                              
-        # Wait until at least 512 samples have arrived from OSC
-        sample_event.wait()
-        sample_event.clear()
-        all_samples = []
-        for _ in range(512):                                                         # 2 sec × 256 Hz = 512 samples per window
-            while not sample_buffer:
-                pass  # brief spin-wait; data arrives at 256 Hz
-            all_samples.append(sample_buffer.popleft())
-
-        # now all_samples is a list of 512 lists, each inner list containing 4 numbers (EEG readings from one electrode)
-
-
-        #### Flatten & Extract Features ####
-        all_samples = [val for sample in all_samples for val in sample]             # converts the 2D list (512 samples × 4 channels) into a flat 1D list of 2048 values. This is the format the features() function expects.
-        all_samples = features(all_samples)                                         # calls the dsp function. Performs FFT-based spectral analysis on raw EEG data, extracting PSD. Returns "features" containing 1D array of extracted values
-
-        #### Prepare Input for Model ####
-        input_samples = np.array(all_samples[:65], dtype=np.float32)                # all_samples[:65]takes the first 65 values from the spectal analysis output (matches input size the TensorFlow Lite model was trained on)
-                                                                                    # converts all_sample[:65] to a numpy array of 32-bit floats
-        input_samples = np.expand_dims(input_samples, axis=0)                        # Reshapes from shape (65,) to (1, 65). TFLife models expect input in the shape (batch_size, features), even for a single input.
-
-
-        ### Run Inference ###
-        interpreter.set_tensor(input_details[0]['index'], input_samples)            # input_details[0]['index'] = the index which accepts the input
-        interpreter.invoke()                                                        # run the inference
-        output_data = interpreter.get_tensor(output_details[0]['index'])            # output_details[0]['index'] = the index which provides the input
-                                                                                    # retrieves the model's output tensor. Output data is always of shape (1, 4), with one probability per class.
-
-        ### Extract Probabilities ###
-        # Match training CLASS_MAP: blink=0, right=1, left=2, background=3
-        blink       = output_data[0][0]
-        right       = output_data[0][1]
-        left        = output_data[0][2]
-        background  = output_data[0][3]
-
-        # DEBUG: print model outputs every inference
-        print(f"blink={blink:.3f}  right={right:.3f}  left={left:.3f}  background={background:.3f}  |  sum={blink+right+left+background:.3f}")
-
-        ### Decision Logic ###
-        if left >= confidence_threshold:    # We prioritize the left
-            predicted_key = "L"  # Adjust based on your model's output mapping
-            select_key(predicted_key)
-        elif right >= confidence_threshold:
-            predicted_key = "R"  # Adjust based on your model's output mapping
-            select_key(predicted_key)
-        elif blink >= confidence_threshold:
-            predicted_key = "b"  # Adjust based on your model's output mapping
-            select_key(predicted_key)
-
-    draw_keyboard()
-    
+    # ---- Process pygame events every iteration to keep the window responsive ----
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
-             pygame.quit()
-             quit()
+            pygame.quit()
+            sys.exit()
 
+    # ---- Wait for 512 samples, but keep UI alive while waiting ----
+    while len(sample_buffer) < 512:
+        sample_event.wait(timeout=0.1)  # short timeout so we can pump pygame events
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+
+    sample_event.clear()
+
+    all_samples = []
+    for _ in range(512):
+        all_samples.append(sample_buffer.popleft())
+
+    # Raw-value sanity check on the first window
+    if first_window:
+        flat_check = [v for s in all_samples for v in s]
+        mn, mx, avg = min(flat_check), max(flat_check), sum(flat_check) / len(flat_check)
+        print(f"[SANITY] raw EEG  min={mn:.4f}  max={mx:.4f}  mean={avg:.4f}  (n={len(flat_check)})")
+        if mx <= 2.0:
+            print("[SANITY] WARNING: values look normalized (0-1), but model expects raw uV (~700-900).")
+            print("[SANITY] Check Mind Monitor settings or retrain on this data format.")
+        elif mx > 100:
+            print("[SANITY] OK: values look like raw microvolts.")
+        first_window = False
+
+    #### Flatten & Extract Features ####
+    all_samples = [val for sample in all_samples for val in sample]
+    all_samples = features(all_samples)
+
+    #### Prepare Input for Model ####
+    input_samples = np.array(all_samples[:65], dtype=np.float32)
+    input_samples = np.expand_dims(input_samples, axis=0)
+
+    ### Run Inference ###
+    interpreter.set_tensor(input_details[0]['index'], input_samples)
+    interpreter.invoke()
+    output_data = interpreter.get_tensor(output_details[0]['index'])
+
+    ### Extract Probabilities ###
+    # Match training CLASS_MAP: blink=0, right=1, left=2, background=3
+    blink       = output_data[0][0]
+    right       = output_data[0][1]
+    left        = output_data[0][2]
+    background  = output_data[0][3]
+
+    print(f"blink={blink:.3f}  right={right:.3f}  left={left:.3f}  background={background:.3f}  |  sum={blink+right+left+background:.3f}")
+
+    ### Decision Logic ###
+    if left >= confidence_threshold:
+        select_key("L")
+    elif right >= confidence_threshold:
+        select_key("R")
+    elif blink >= confidence_threshold:
+        select_key("b")
+
+    # ---- Redraw every cycle ----
+    screen.fill(white)
+    draw_keyboard()
     pygame.display.flip()
-
-    #print(f"Left: {left:.8f}  Background: {background:.8f}  Right: {right:.8f} Blink: {blink:.8f}")       # this is used to show the confidence level of each brain activity.
