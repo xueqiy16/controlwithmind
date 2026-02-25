@@ -13,15 +13,26 @@ import pygame.draw
 
 from pynput.keyboard import Key, Controller
 from timeit import default_timer as timer
-import subprocess # Speaks word
-import sys # Checks if the subprocess system is macOS
+import subprocess
+import sys
+import time
+
+# macOS HID permissions: for pynput to simulate keystrokes system-wide,
+# the app running this script (Terminal, VS Code, iTerm, etc.) must be
+# added to System Settings > Privacy & Security > Accessibility.
+# Without this, keyboard.type() calls will silently do nothing.
 
 confidence_threshold = 0.15
 wordSelector = 0  # index of the currently selected word
 selector_x = 0
+blink_active = False  # turns True on blink, resets after one draw cycle
 words = ["who", "what", "where", "when", "why", "how"]
 word_width = 90   # width of each word cell (enough for "where")
 selector_width = 5
+
+keyboard = Controller()
+last_blink_time = 0.0
+BLINK_COOLDOWN = 0.5  # seconds; prevents repeated typing from a single blink
 
 
 # OSC streaming configuration
@@ -76,8 +87,17 @@ def speak_word(word):
             print(word)
 
 
+def _type_and_speak(word):
+    """Type the word system-wide via HID and speak it aloud. Runs in a thread."""
+    try:
+        keyboard.type(word + " ")
+    except Exception as e:
+        print(f"[HID] keyboard.type() failed: {e}")
+    speak_word(word)
+
+
 def select_key(dir):
-    global selector_x, wordSelector
+    global selector_x, wordSelector, blink_active, last_blink_time
 
     if dir == "L":
         if wordSelector > 0:
@@ -88,7 +108,13 @@ def select_key(dir):
             wordSelector += 1
         selector_x = wordSelector * word_width
     elif dir == "b":
-        speak_word(words[wordSelector])
+        now = time.time()
+        if now - last_blink_time < BLINK_COOLDOWN:
+            return
+        last_blink_time = now
+        blink_active = True
+        word = words[wordSelector]
+        threading.Thread(target=_type_and_speak, args=(word,), daemon=True).start()
     elif dir == "-":
         pass
 
@@ -138,25 +164,30 @@ def features(raw_data):
     return output["features"]
 
 def draw_keyboard():
-    # Key dimensions and spacing
+    global blink_active
+
     row_height = 40
     margin = 5
     selector_color = (255, 0, 0)  # Red
 
-    # Draw background rectangle
     total_width = word_width * len(words) + margin * 2
     pygame.draw.rect(screen, (255, 255, 255), (0, 0, total_width, row_height + margin * 2))
 
-    # Draw words
     for i, word in enumerate(words):
         font = pygame.font.Font(None, 32)
-        text_surface = font.render(word, True, (0, 0, 0))
+        if i == wordSelector and blink_active:
+            text_color = (255, 0, 0)
+        else:
+            text_color = (0, 0, 0)
+        text_surface = font.render(word, True, text_color)
         cell_center_x = margin + word_width * i + word_width / 2
         text_rect = text_surface.get_rect(center=(cell_center_x, margin + row_height / 2))
         screen.blit(text_surface, text_rect)
 
-    # Draw selector over the current word (full cell width)
     pygame.draw.rect(screen, selector_color, (margin + selector_x, margin, word_width, row_height), 2)
+
+    if blink_active:
+        blink_active = False
     
 
 # Load the TensorFlow Lite model

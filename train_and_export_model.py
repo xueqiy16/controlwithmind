@@ -21,7 +21,7 @@ import dsp  # same Edge Impulse DSP module used at runtime
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-DATA_DIR = "cursorselection_data"
+DATA_DIR = "cursorselection_data/XQ"
 FS = 256                        # sampling rate (Hz)
 WINDOW_SIZE = 2.0               # seconds
 STEP_SIZE = 1.0                 # seconds
