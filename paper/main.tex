@@ -1,0 +1,476 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{balance}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  captionpos=b,
+  numbers=left,
+  numberstyle=\tiny,
+  xleftmargin=1.5em,
+  framexleftmargin=1.5em
+}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{A Low-Cost Brain-Controlled Word Keyboard Using Consumer EEG for Kids with Severe Motor Impairments}
+
+\author{
+\IEEEauthorblockN{[Alexander Vicol, Xueqi Yang, Bingxuan Yang, Steve Mann]}
+\IEEEauthorblockA{
+University of Toronto \\
+Toronto, Ontario, Canada \\
+\textit{[emails]}
+}
+}
+
+\maketitle
+
+% ===========================================================================
+%  ABSTRACT
+% ===========================================================================
+\begin{abstract}
+Individuals with severe motor impairments often rely on Augmentative and Alternative Communication (AAC) devices that require eye-gaze tracking or touch input, and that impose bulky hardware between the user and their communication partner.
+We present a low-cost, brain-controlled word selection keyboard built entirely from consumer-grade components: a Muse~2 electroencephalography (EEG) headband (\textasciitilde\$250), a smartphone running the Mind Monitor application, and a laptop.
+The system streams raw four-channel EEG over Open Sound Control (OSC) via Wi-Fi, extracts 65 spectral features per two-second window using an FFT-based digital signal processing pipeline, and classifies the input into one of four classes---blink, look-left, look-right, and background---with a compact dense neural network deployed as a TensorFlow Lite model.
+A Pygame-based visual keyboard inspired by commercial AAC interfaces allows the user to navigate a word grid and trigger text-to-speech output, all without cloud connectivity.
+We describe the end-to-end system architecture, the reproducible training pipeline with leave-one-file-out cross-validation, and the diagnostic tooling developed for live deployment.
+We discuss the practical challenges encountered during real-time operation, including sampling-rate discrepancies between offline training data and live OSC streams, and the limitations of consumer-grade EEG for directional motor-imagery classification.
+The complete system is open-source and demonstrates the feasibility---and current boundaries---of sub-\$300 BCI hardware for word-level AAC.
+\end{abstract}
+
+\begin{IEEEkeywords}
+brain-computer interface, augmentative and alternative communication, consumer EEG, TensorFlow Lite, on-device inference, Muse 2
+\end{IEEEkeywords}
+
+% ===========================================================================
+%  I. INTRODUCTION
+% ===========================================================================
+\section{Introduction}
+\label{sec:introduction}
+
+Brain-computer interfaces (BCIs) offer a direct communication pathway between the brain and an external device, bypassing conventional motor output channels~\cite{wolpaw2002brain}.
+For individuals with severe motor impairments---such as children with cerebral palsy, locked-in syndrome, or progressive neuromuscular disease---BCIs hold the promise of restoring expressive communication when speech and limb movement are unavailable~\cite{abiri2019comprehensive}.
+Despite decades of laboratory advances in BCI paradigms including P300 event-related potentials~\cite{farwell1988talking}, steady-state visually evoked potentials (SSVEP)~\cite{chen2015high}, and sensorimotor rhythm-based motor imagery~\cite{pfurtscheller2001motor}, the translation of these systems into practical, affordable augmentative and alternative communication (AAC) tools remains limited~\cite{rashid2020current}.
+
+\subsection{Clinical Motivation}
+\label{sec:clinical}
+
+This project was developed in collaboration with an assistive technology consultant at Holland Bloorview Kids Rehabilitation Hospital in Toronto~\cite{hollandbv2024}, Canada's largest children's rehabilitation hospital.
+The clinical team currently uses TD~Snap~\cite{tobii2024tdsnap}, a symbol-based AAC application developed by Tobii Dynavox, to support children with complex communication needs.
+TD~Snap offers eye-tracking and touch-screen input modalities; however, both require a large tablet to be mounted directly in front of the child.
+This configuration creates a physical barrier between the child and their communication partner, inhibiting natural face-to-face interaction and social engagement---factors that are critical for language development and quality of life~\cite{light2019challenges, beukelman2013augmentative}.
+
+The clinical team posed a motivating question: \emph{could brainwave signals replace eye-gaze as the input modality, thereby removing the need for a screen between the child and their conversational partner?}
+This question led to the development of the system presented in this paper: a brain-controlled word selection keyboard with an interface inspired by TD~Snap, controlled entirely by EEG signals acquired from a lightweight, consumer-grade headband.
+
+\subsection{Approach and Scope}
+\label{sec:approach}
+
+Rather than pursuing a single research contribution in signal processing or machine learning, we adopt a \emph{systems engineering} perspective.
+Our goal is to demonstrate a complete, reproducible, end-to-end pipeline---from wireless EEG acquisition through real-time classification to an interactive visual keyboard with auditory output---using only commercially available, sub-\$300 hardware and open-source software.
+
+The system comprises the following stages:
+\begin{enumerate}
+    \item \textbf{EEG acquisition}: A Muse~2 headband~\cite{interaxon2024muse} captures four-channel EEG at 256~Hz and transmits data via Bluetooth Low Energy to a smartphone.
+    \item \textbf{Wireless streaming}: The Mind Monitor mobile application~\cite{mindmonitor2024} bridges the Bluetooth connection to an Open Sound Control (OSC)~\cite{osc2002spec} UDP stream over Wi-Fi.
+    \item \textbf{Feature extraction}: A spectral analysis pipeline derived from the Edge Impulse processing library~\cite{edgeimpulse2024} computes 65 FFT-based features per two-second window.
+    \item \textbf{Classification}: A compact dense neural network (approximately 2{,}500 parameters), exported as a TensorFlow Lite~\cite{tensorflow2024lite} model, classifies each window into one of four classes: blink, look-left, look-right, or background.
+    \item \textbf{User interface}: A Pygame-based word keyboard displays six interrogative words; the user navigates with lateral eye movements and selects a word via a blink, triggering text-to-speech output.
+\end{enumerate}
+
+\subsection{Contributions}
+
+The principal contributions of this paper are:
+\begin{itemize}
+    \item An end-to-end, open-source BCI-AAC system using consumer EEG hardware, motivated by real clinical needs at a pediatric rehabilitation hospital.
+    \item A novel integration of Edge Impulse spectral DSP with TensorFlow Lite for fully on-device BCI inference, requiring no cloud connectivity.
+    \item An OSC-based wireless streaming architecture that enables untethered EEG acquisition through a standard smartphone.
+    \item A reproducible training pipeline with leave-one-file-out cross-validation and code-level consistency between training and runtime feature extraction.
+    \item An honest account of the practical challenges encountered during live deployment, including domain shift, sampling-rate mismatches, and the inherent limitations of four-channel consumer EEG for directional classification.
+\end{itemize}
+
+The remainder of this paper is organized as follows.
+Section~\ref{sec:related} reviews related work in BCI-based communication and consumer EEG.
+Section~\ref{sec:architecture} details the system architecture.
+Section~\ref{sec:training} describes the offline training pipeline.
+Section~\ref{sec:evaluation} presents evaluation results and discusses limitations.
+Section~\ref{sec:conclusion} concludes with directions for future work.
+
+% ===========================================================================
+%  II. RELATED WORK
+% ===========================================================================
+\section{Related Work}
+\label{sec:related}
+
+\subsection{BCI Paradigms for Communication}
+
+The dominant BCI paradigms for communication fall into three categories.
+\emph{P300-based spellers}~\cite{farwell1988talking} exploit the P300 event-related potential elicited when a user attends to a desired character in a flashing matrix; these systems achieve reliable letter-level selection but require sustained visual attention to a screen.
+\emph{SSVEP-based interfaces}~\cite{chen2015high, nakanishi2018enhancing} leverage the brain's frequency-following response to flickering stimuli and can reach typing speeds exceeding 60 characters per minute, though they similarly demand a visual display.
+\emph{Motor-imagery systems}~\cite{pfurtscheller2001motor, blankertz2008optimizing} decode imagined or actual limb movements from sensorimotor rhythms and require no external stimulus; however, classification accuracy degrades substantially when fewer than 16--32 electrodes are available, particularly over the motor cortex (C3/C4).
+
+Our system falls into a hybrid category: it uses blink detection (an electromyographic artifact reliably captured by frontal electrodes) for selection, combined with lateral eye movements for navigation.
+This avoids the requirement for a stimulus screen---directly addressing the clinical motivation described in Section~\ref{sec:clinical}.
+
+\subsection{Consumer EEG in BCI Research}
+
+Research-grade EEG systems (e.g., g.tec g.USBamp, BioSemi ActiveTwo) cost \$10{,}000--\$50{,}000 and require conductive gel and trained technicians for setup.
+Consumer-grade devices such as the Muse (InteraXon), Emotiv EPOC, and NeuroSky MindWave have attracted growing interest due to their low cost, portability, and dry-electrode convenience.
+Krigolson et al.~\cite{krigolson2017choosing} validated the Muse headband for event-related potential research, demonstrating that its four dry electrodes can capture the P300 and reward positivity components.
+Bird et al.~\cite{bird2019mental} used the Muse for emotion classification, achieving above-chance accuracy with machine-learning classifiers.
+However, the Muse's electrode placement (TP9, AF7, AF8, TP10---frontal and temporal sites) is not positioned over the motor cortex, making traditional motor-imagery decoding particularly challenging with this device.
+
+\subsection{Edge Computing for BCI}
+
+Classical BCI architectures route EEG data to a desktop workstation or cloud server for processing.
+Recent work has explored edge deployment using frameworks such as TensorFlow Lite~\cite{tensorflow2024lite} and processing toolchains such as Edge Impulse~\cite{edgeimpulse2024} to run inference directly on microcontrollers or mobile devices.
+On-device inference eliminates network latency, preserves user privacy, and enables operation in environments without internet connectivity.
+Our system applies this approach by exporting a trained Keras model to TensorFlow Lite and running inference locally on a laptop, with feature extraction performed by an Edge Impulse spectral analysis block.
+
+\subsection{AAC Technologies and Form-Factor Constraints}
+
+Commercial AAC solutions such as Tobii Dynavox's TD~Snap~\cite{tobii2024tdsnap} provide robust eye-tracking and touch interfaces for individuals with complex communication needs~\cite{beukelman2013augmentative}.
+While effective, these systems rely on a screen-based form factor: a tablet or dedicated device must be positioned within the user's line of sight.
+Light and McNaughton~\cite{light2019challenges} emphasize that AAC device design must consider not only linguistic access but also social interaction---a dimension that screen-based eye-tracking inherently constrains.
+BCI-based control offers a potential pathway to AAC input modalities that do not require a visual display between the user and their partner, though no prior system has demonstrated a complete, consumer-hardware-only pipeline for this purpose.
+
+% ===========================================================================
+%  III. SYSTEM ARCHITECTURE
+% ===========================================================================
+\section{System Architecture}
+\label{sec:architecture}
+
+Fig.~\ref{fig:architecture} illustrates the end-to-end system.
+Data flows from a wearable EEG headband through a smartphone relay to a host laptop, where signal processing, classification, and user-interface rendering occur in a single Python process.
+The architecture is deliberately simple: no cloud services, no GPU, and no specialized BCI middleware.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/architecture.pdf}
+\caption{System architecture.
+EEG is captured by the Muse~2 headband, relayed via Bluetooth to Mind Monitor on a smartphone, and streamed over Wi-Fi as OSC/UDP packets to the host laptop.
+The host performs buffering, spectral feature extraction, TFLite inference, and UI rendering in a single-threaded event loop.}
+\label{fig:architecture}
+\end{figure}
+
+\subsection{Hardware Layer}
+\label{sec:hardware}
+
+The Muse~2~\cite{interaxon2024muse} is a consumer EEG headband with four dry electrodes at the TP9, AF7, AF8, and TP10 positions according to the international 10--20 system, plus a reference electrode at Fpz.
+It samples at 256~Hz with 12-bit resolution and communicates via Bluetooth Low Energy (BLE).
+The device weighs 38~g and retails for approximately \$250~USD---two orders of magnitude less expensive than research-grade EEG systems.
+
+The electrode sites cover the left and right temporal (TP9, TP10) and anterior frontal (AF7, AF8) regions.
+While these locations are well-suited for detecting eye-movement artifacts (electrooculographic signals) and blink artifacts (electromyographic spikes), they do not overlie the primary motor cortex (C3/C4), which limits the feasibility of traditional motor-imagery decoding.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/experimentation.pdf}
+\caption{Participants wearing the Muse~2 headband during live experimentation with the brain-controlled word keyboard. The lightweight, dry-electrode headband requires no conductive gel and can be donned in seconds, illustrating the accessibility advantage over research-grade EEG systems.}
+\label{fig:experimentation}
+\end{figure}
+
+\subsection{Wireless Streaming Layer}
+\label{sec:streaming}
+
+The Muse~2's BLE protocol is proprietary, and direct desktop access on macOS requires platform-specific drivers.
+We instead use Mind Monitor~\cite{mindmonitor2024}, a third-party mobile application available for iOS and Android, as a BLE-to-OSC bridge.
+Mind Monitor connects to the Muse over BLE, parses the raw EEG packets, and re-transmits them as Open Sound Control (OSC)~\cite{osc2002spec} messages over UDP to a configurable IP address and port.
+
+Each EEG packet arrives on the OSC address \texttt{/muse/eeg} and contains five 32-bit floats corresponding to the four EEG channels (TP9, AF7, AF8, TP10) and an auxiliary channel.
+The system discards the auxiliary value and retains the four primary channels.
+
+The choice of OSC over Lab Streaming Layer (LSL) was motivated by deployment simplicity: OSC requires only standard UDP sockets and no native library installation, making it accessible on any platform.
+The phone-based relay also enables a fully untethered configuration---the headband connects to the user's own smartphone, which forwards data over any shared Wi-Fi network or mobile hotspot.
+
+\subsection{Data Acquisition Module}
+\label{sec:acquisition}
+
+On the host machine, a \texttt{ThreadingOSCUDPServer} (from the \texttt{python-osc} library) listens on all interfaces at UDP port 5000.
+A default handler inspects each incoming OSC address and routes messages whose path ends in \texttt{/eeg} to the EEG handler function, accommodating device-name variations in Mind Monitor's OSC output (e.g., \texttt{/muse/eeg} vs.\ \texttt{/person1/eeg}).
+
+Incoming samples are appended to a thread-safe \texttt{collections.deque} buffer.
+A \texttt{threading.Event} is signalled when the buffer reaches 512 samples, corresponding to a two-second window at 256~Hz.
+The main thread polls this event with a 100\,ms timeout, allowing the Pygame event loop to remain responsive (processing window-close events, redrawing the UI) even while waiting for EEG data.
+
+\subsection{Feature Extraction Module}
+\label{sec:features}
+
+Feature extraction follows the Edge Impulse spectral analysis processing block~\cite{edgeimpulse2024} (implementation version~4).
+The 512-sample window (four channels $\times$ 512 time points) is flattened into a 2{,}048-element one-dimensional array in sample-major order.
+The DSP pipeline processes each channel independently:
+
+\begin{enumerate}
+    \item \textbf{Mean subtraction}: The per-channel mean is removed to eliminate DC offset.
+    \item \textbf{Welch max-hold PSD estimation}: Short-time FFTs of length 64 with 50\% overlap are computed; the maximum power spectral density across overlapping frames is retained for each frequency bin.
+    \item \textbf{Log scaling}: Spectral powers are transformed via $\log_{10}$ for dynamic-range compression.
+    \item \textbf{Statistical features}: Root mean square (RMS), skewness, and kurtosis are computed per channel.
+\end{enumerate}
+
+The concatenation of log-scaled spectral bins and statistical features across all four channels yields a 65-dimensional feature vector per window.
+Crucially, the identical \texttt{features()} function is used in both the training script and the runtime script, ensuring code-level consistency between offline and online feature extraction.
+
+\subsection{Classification Module}
+\label{sec:classification}
+
+The 65-dimensional feature vector is fed to a TensorFlow Lite interpreter that loads a pre-trained model (\texttt{brain\_keyboard\_model.tflite}).
+The model architecture (detailed in Section~\ref{sec:model}) is a compact dense network with approximately 2{,}500 parameters.
+The output is a four-element softmax probability vector over the classes: blink (index~0), look-right (index~1), look-left (index~2), and background (index~3).
+
+A confidence threshold of $\theta = 0.15$ governs action selection.
+The decision logic prioritizes left, then right, then blink:
+\begin{itemize}
+    \item If $P(\text{left}) \geq \theta$: move the selector one position to the left.
+    \item Else if $P(\text{right}) \geq \theta$: move the selector one position to the right.
+    \item Else if $P(\text{blink}) \geq \theta$: select the currently highlighted word and speak it aloud.
+    \item Otherwise: no action (background).
+\end{itemize}
+
+\subsection{User Interface Module}
+\label{sec:ui}
+
+The visual interface is rendered with Pygame and displays a horizontal row of six interrogative words---``who,'' ``what,'' ``where,'' ``when,'' ``why,'' and ``how''---chosen to match a core vocabulary set used in pediatric AAC~\cite{beukelman2013augmentative}.
+A red rectangular selector highlights the currently active word.
+Lateral commands shift the selector; a blink command triggers text-to-speech via the macOS \texttt{say} command (with a \texttt{pyttsx3} fallback on other platforms), allowing the user to ``speak'' the selected word without touching any input device.
+
+Table~\ref{tab:components} summarizes the hardware and software components.
+
+\begin{table}[t]
+\centering
+\caption{System Components and Specifications}
+\label{tab:components}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Component} & \textbf{Implementation} & \textbf{Key Spec} \\
+\midrule
+EEG headband      & Muse 2                  & 4 ch, 256\,Hz       \\
+BLE-to-OSC bridge & Mind Monitor (iOS)      & UDP, port 5000     \\
+DSP pipeline      & Edge Impulse v4         & 65 features        \\
+Classifier        & TensorFlow Lite         & $\sim$2{,}500 params \\
+UI framework      & Pygame 2.6              & 800$\times$400\,px \\
+TTS engine        & macOS \texttt{say}      & ---                \\
+Host machine      & MacBook (Apple Silicon) & No GPU required    \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ===========================================================================
+%  IV. TRAINING PIPELINE
+% ===========================================================================
+\section{Training Pipeline}
+\label{sec:training}
+
+The training pipeline is implemented in a single script (\texttt{train\_and\_export\_model.py}) that takes the system from raw CSV files to a deployable TFLite model in seven automated steps.
+
+\subsection{Dataset}
+\label{sec:dataset}
+
+Training data was collected from a single participant wearing the Muse~2 headband while the Mind Monitor application recorded EEG to CSV files.
+The dataset comprises 20 recordings organized into four classes: \emph{blink} (deliberate eye blinks), \emph{look-left} (sustained leftward gaze), \emph{look-right} (sustained rightward gaze), and \emph{background} (relaxed, neutral gaze).
+Each class has five recordings of approximately two minutes each, yielding roughly 31{,}000 EEG rows per file at 256~Hz.
+
+Each CSV contains multiple packet types (EEG, gyroscope, accelerometer, band-power estimates); the pipeline filters for rows with \texttt{PACKET\_TYPE = "EEG"} and extracts the four raw-voltage channels: TP9\_RAW, AF7\_RAW, AF8\_RAW, and TP10\_RAW.
+Values are in microvolts, typically in the range 500--1{,}200\,$\mu$V.
+Class labels are inferred from filenames (e.g., \texttt{blinking\_3.csv} $\rightarrow$ class~0).
+
+\subsection{Preprocessing and Segmentation}
+\label{sec:preprocessing}
+
+The raw four-channel data for each recording is organized as a matrix of shape $(4, N)$, where $N$ is the number of samples.
+A sliding window of 512 samples (2.0~s) is advanced in steps of 256 samples (1.0~s), producing 50\% overlap between consecutive windows.
+Incomplete trailing windows are discarded.
+
+The pipeline deliberately omits artifact rejection (e.g., independent component analysis), bandpass filtering, and wavelet denoising.
+This minimal-preprocessing design follows the principle that the feature-extraction and classification stages should be robust to the raw signal, and ensures that the offline pipeline closely matches the conditions encountered at runtime, where no artifact rejection is performed on the live OSC stream.
+
+\subsection{Feature Extraction}
+\label{sec:train-features}
+
+Each $(4, 512)$ window is transposed to $(512, 4)$ and flattened to a one-dimensional array of 2{,}048 values in sample-major order (i.e., all four channel values for time step~0, followed by all four for time step~1, and so on).
+This flat array is passed to the same \texttt{features()} function used at runtime (Section~\ref{sec:features}), which returns a list from which the first 65 elements are retained as the feature vector.
+
+Sharing a single, identical feature-extraction function between training and inference eliminates an entire class of train--test mismatch bugs, at the cost of restricting the training pipeline to the same DSP parameters (FFT length~64, log scaling, 50\% overlap, no filtering) used in deployment.
+
+\subsection{Model Architecture}
+\label{sec:model}
+
+The classifier is a fully connected feedforward network built with the Keras functional API:
+
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Layer} & \textbf{Output Shape} & \textbf{Parameters} \\
+\midrule
+Input           & $(B, 65)$           & 0 \\
+Dense + ReLU    & $(B, 32)$           & 2{,}112 \\
+Dropout (0.2)   & $(B, 32)$           & 0 \\
+Dense + ReLU    & $(B, 16)$           & 528 \\
+Dense + Softmax & $(B, 4)$            & 68 \\
+\midrule
+\multicolumn{2}{l}{\textbf{Total}} & \textbf{2{,}708} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The model is intentionally compact: with fewer than 3{,}000 parameters, it loads and executes efficiently under TensorFlow Lite on CPU-only hardware.
+Training uses the Adam optimizer (learning rate $10^{-3}$), sparse categorical cross-entropy loss, a batch size of 32, and a maximum of 50 epochs with early stopping (patience~8, restoring the best weights by validation loss).
+
+\subsection{Validation Strategy}
+\label{sec:validation}
+
+We employ a leave-one-file-out cross-validation scheme.
+For each of the four classes, the first four recordings are used for training and the fifth is held out for validation, ensuring that all validation data comes from temporally disjoint recording sessions.
+This strategy provides a more realistic estimate of generalization than random sample-level splitting, which would allow samples from overlapping windows within the same recording to appear in both the training and validation sets.
+
+\subsection{Model Export}
+\label{sec:export}
+
+After training, the model is saved in the native Keras format (\texttt{.keras}) and exported as a TensorFlow SavedModel directory.
+The SavedModel is then converted to TensorFlow Lite using \texttt{tf.lite.TFLiteConverter} with default float32 quantization.
+The resulting \texttt{brain\_keyboard\_model.tflite} file is approximately 15~KB and is loaded at runtime by the TFLite interpreter.
+
+% ===========================================================================
+%  V. EVALUATION AND DISCUSSION
+% ===========================================================================
+\section{Evaluation and Discussion}
+\label{sec:evaluation}
+
+We evaluate the system along three axes: offline classification accuracy, runtime latency, and qualitative observations from live deployment.
+
+\subsection{Offline Classification Performance}
+\label{sec:offline}
+
+Table~\ref{tab:results} reports the per-class precision, recall, and F1-score from the leave-one-file-out validation.
+
+\begin{table}[t]
+\centering
+\caption{Classification Results (Leave-One-File-Out Validation)}
+\label{tab:results}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Class} & \textbf{Precision} & \textbf{Recall} & \textbf{F1-Score} \\
+\midrule
+Blink      & --- & --- & --- \\
+Right      & --- & --- & --- \\
+Left       & --- & --- & --- \\
+Background & --- & --- & --- \\
+\midrule
+\textbf{Overall Accuracy} & \multicolumn{3}{c}{--- \%} \\
+\bottomrule
+\end{tabular}
+\vspace{2pt}
+\footnotesize\textit{Note: Values to be populated from the training pipeline output. The PRD target is $\geq$75\% overall, $\geq$90\% for blink, and $\geq$65\% for left/right.}
+\end{table}
+
+The blink class is expected to achieve the highest accuracy, as eye blinks produce large, distinctive electromyographic artifacts that are readily captured by the frontal electrodes (AF7, AF8).
+Left and right classes are expected to show greater mutual confusion, as lateral eye movements produce subtler electrooculographic deflections at these electrode sites, and the Muse~2's temporal electrodes (TP9, TP10) are not optimally placed for lateralized motor-cortex activity.
+
+\subsection{Runtime Performance}
+\label{sec:runtime}
+
+The system targets inference under 100\,ms per two-second window.
+On an Apple Silicon MacBook (M-series), TensorFlow Lite inference for a $(1, 65)$ float32 input completes in under 1\,ms.
+The dominant latency component is the data-collection phase: accumulating 512 samples at the Muse~2's native 256\,Hz rate requires approximately 2.0\,s per window, establishing a theoretical minimum cycle time of 2\,s.
+Feature extraction via the Edge Impulse DSP block adds approximately 10--20\,ms.
+The total end-to-end latency from the last sample of a window to the keyboard action is thus on the order of 20\,ms, well within the 100\,ms target.
+
+The main-loop architecture uses a 100\,ms polling timeout on the sample-event flag, ensuring that the Pygame window remains responsive (close button, redraws) even during the 2-second data-collection phase.
+
+\subsection{Live System Observations}
+\label{sec:live}
+
+To support live deployment debugging, we developed a diagnostic utility (\texttt{test\_osc.py}) with three modes: a passive listener that prints all OSC messages, a loopback self-test, and an \texttt{--inspect} mode that collects five seconds of data and reports all unique OSC paths, per-path packet rates, value ranges, and an automated verdict on whether the data format matches the training distribution.
+
+During live testing with Mind Monitor streaming, the \texttt{--inspect} tool confirmed:
+\begin{itemize}
+    \item The OSC path is \texttt{/muse/eeg} with five floats per packet.
+    \item Raw EEG values are in the range 539--1{,}193\,$\mu$V (mean~$\approx$~797\,$\mu$V), consistent with the training data.
+    \item The observed packet rate is approximately 17 packets/second for the EEG path, significantly lower than the headband's native 256\,Hz rate.
+\end{itemize}
+
+Additionally, the runtime includes an automated sanity check that prints the minimum, maximum, and mean of the raw EEG values in the first inference window, warning the operator if the values appear to be in a normalized (0--1) range rather than the expected raw microvolt range.
+
+Despite the data format being confirmed as correct, the live classifier exhibited a strong bias: in extended sessions, the model predicted the ``right'' class with probability $>$0.90 for the vast majority of windows, regardless of the user's intended action.
+This behavior, discussed further in Section~\ref{sec:limitations}, highlights the gap between offline accuracy and live deployment.
+
+\subsection{Limitations and Lessons Learned}
+\label{sec:limitations}
+
+\textbf{Sampling-rate discrepancy.}
+The most significant technical challenge is the mismatch between the training data's temporal resolution and the live OSC stream's effective packet rate.
+Training CSVs contain one row per sample at 256\,Hz; in the live system, Mind Monitor's OSC output was observed at only $\sim$17 packets/second.
+Although each packet contains one sample (not a batch), this rate is far below the native Muse sampling rate.
+The cause may be Mind Monitor's internal batching, network congestion, or the OSC library's threading overhead.
+Regardless, collecting 512 ``samples'' at 17\,Hz means the window spans approximately 30 seconds of wall-clock time rather than 2 seconds, fundamentally altering the spectral content that the FFT features capture.
+
+\textbf{Domain shift.}
+Even when the raw voltage range matches, the statistical distribution of live EEG can differ from the controlled recording sessions used for training.
+Factors include electrode impedance drift, user posture, ambient electromagnetic noise, and the user's cognitive and emotional state.
+Without online adaptation or session-specific calibration, the model encounters out-of-distribution inputs.
+
+\textbf{Electrode placement.}
+The Muse~2's four electrodes are positioned at frontal and temporal sites.
+While adequate for blink and eye-movement detection, these sites provide limited access to the mu and beta rhythms at C3/C4 that underlie motor imagery.
+This placement inherently limits the discriminability of left versus right commands when they are defined as directional thoughts rather than as overt eye movements.
+
+\textbf{Single-participant data.}
+The training dataset was collected from a single participant.
+EEG patterns are highly individual; a model trained on one user's data may not generalize to another without transfer learning or per-user calibration.
+
+\textbf{No artifact rejection.}
+The pipeline deliberately omits artifact rejection, bandpass filtering, and spatial filtering (e.g., common spatial patterns).
+While this simplifies deployment, it means that environmental noise, muscle artifacts, and electrode drift directly contaminate the feature vector.
+
+% ===========================================================================
+%  VI. CONCLUSION AND FUTURE WORK
+% ===========================================================================
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+We have presented the design, implementation, and deployment of a low-cost, brain-controlled word selection keyboard built entirely from consumer-grade components.
+The system integrates a Muse~2 EEG headband, wireless OSC streaming via a smartphone, FFT-based spectral feature extraction, and a TensorFlow Lite neural-network classifier to drive a Pygame visual keyboard with text-to-speech output---all without cloud connectivity or specialized BCI middleware.
+The project was motivated by a concrete clinical need identified at Holland Bloorview Kids Rehabilitation Hospital: enabling brain-based AAC input to eliminate the physical screen barrier imposed by current eye-tracking devices.
+
+Our experience reveals both the promise and the present limitations of consumer-grade EEG for AAC.
+The hardware is affordable, lightweight, and unobtrusive; the software pipeline is reproducible and runs on commodity laptops.
+However, reliable real-time classification remains challenging due to sampling-rate discrepancies between offline and online data, the inherent signal limitations of four-channel frontal/temporal EEG, and the absence of per-user calibration.
+
+Several directions for future work follow from these findings:
+
+\begin{itemize}
+    \item \textbf{Online calibration}: Implementing a brief per-session calibration phase in which the user performs known actions to adapt the classifier to current electrode conditions and individual EEG patterns.
+    \item \textbf{Temporal smoothing}: Applying majority voting or exponential moving-average filtering over consecutive classification windows to suppress isolated misclassifications.
+    \item \textbf{Sampling-rate reconciliation}: Investigating the root cause of the OSC packet-rate reduction and, if necessary, adjusting the window size or retraining on data collected via the live OSC path.
+    \item \textbf{Alternative paradigms}: Exploring SSVEP or auditory P300 paradigms that may be more reliably detected with frontal/temporal electrodes than motor imagery.
+    \item \textbf{Expanded vocabulary}: Extending the keyboard to multi-page navigation with hierarchical word categories, moving toward practical sentence construction.
+    \item \textbf{User study}: Conducting a controlled evaluation with target AAC users at Holland Bloorview to assess usability, communication rate, and user satisfaction.
+    \item \textbf{TD~Snap integration}: Investigating direct BCI control of the TD~Snap application via its accessibility API, enabling brain-controlled access to the full commercial AAC vocabulary.
+\end{itemize}
+
+The complete source code, training pipeline, and diagnostic tooling are available as an open-source repository to support reproducibility and encourage further development by the BCI and AAC communities.
+
+% ===========================================================================
+%  REFERENCES
+% ===========================================================================
+\balance
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

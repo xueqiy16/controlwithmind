@@ -1,0 +1,9 @@
+numpy
+scipy
+tensorflow
+python-osc
+pygame
+pynput
+pyttsx3
+pandas
+scikit-learn
