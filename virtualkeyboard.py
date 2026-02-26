@@ -5,7 +5,6 @@ Receives EEG via OSC from Mind Monitor, classifies with TFLite,
 and drives a Pygame word-selection UI with HID output and TTS.
 """
 
-import os
 import sys
 import time
 import socket
@@ -26,8 +25,7 @@ from shared_dsp import features, NUM_FEATURES
 # ---------------------------------------------------------------------------
 
 CONFIDENCE_THRESHOLD = 0.15
-BACKGROUND_SCALE = 0.85        # scale down background prob so left/right/blink can win more often
-BLINK_COOLDOWN = 0.5           # seconds between blink selections
+BLINK_COOLDOWN = 0.5          # seconds between blink selections
 WINDOW_SAMPLES = 512          # 2 s × 256 Hz
 BUFFER_MAXLEN = 1024          # cap at 2× window to bound memory
 
@@ -35,15 +33,12 @@ IP = "0.0.0.0"
 OSC_PORT = 5000
 
 WORDS = ["who", "what", "where", "when", "why", "how"]
-WORD_WIDTH = 110
-ROW_HEIGHT = 120
-MARGIN = 8
-SELECTOR_THICKNESS = 3
+WORD_WIDTH = 90
+SELECTOR_THICKNESS = 2
 
 SCREEN_W, SCREEN_H = 800, 400
 BG_COLOR = (255, 255, 255)
-BUTTON_COLOR = (0, 102, 204)   # blue (TD Snap-style)
-TEXT_COLOR = (255, 255, 255)   # white on blue
+TEXT_COLOR = (0, 0, 0)
 BLINK_COLOR = (255, 0, 0)
 SELECTOR_COLOR = (255, 0, 0)
 
@@ -142,81 +137,31 @@ def select_key(direction):
 #  Pygame rendering  (font cached once)
 # ---------------------------------------------------------------------------
 
-# Path for word images (place who.png, what.png, etc. in assets/word_images/ to show symbols)
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-_WORD_IMAGES_DIR = os.path.join(_SCRIPT_DIR, "assets", "word_images")
-_ICON_SIZE = 56   # max width/height for symbol on button
-
 pygame.init()
 screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
 pygame.display.set_caption("Virtual Word Keyboard")
-_font = pygame.font.Font(None, 36)
-_small_font = pygame.font.Font(None, 28)   # for fallback letter when no image
+_font = pygame.font.Font(None, 32)        # cached — not re-created per frame
 
-
-def _load_word_images():
-    """Load one Surface per word from assets/word_images/<word>.png; None if missing."""
-    out = []
-    for word in WORDS:
-        path = os.path.join(_WORD_IMAGES_DIR, f"{word}.png")
-        try:
-            if os.path.isfile(path):
-                img = pygame.image.load(path)
-                img = img.convert_alpha()
-                w, h = img.get_size()
-                scale = min(_ICON_SIZE / w, _ICON_SIZE / h, 1.0)
-                if scale < 1.0:
-                    new_w, new_h = int(w * scale), int(h * scale)
-                    img = pygame.transform.smoothscale(img, (new_w, new_h))
-                out.append(img)
-            else:
-                out.append(None)
-        except Exception:
-            out.append(None)
-    return out
-
-
-_word_images = _load_word_images()
-
-
-def _draw_fallback_icon(surface, rect, word):
-    """Draw a simple fallback (first letter) when no image is available."""
-    letter = word[0].upper() if word else "?"
-    surf = _small_font.render(letter, True, TEXT_COLOR)
-    r = surf.get_rect(center=rect.center)
-    surface.blit(surf, r)
+ROW_HEIGHT = 40
+MARGIN = 5
 
 
 def draw_keyboard():
     global blink_active, _need_redraw
 
     total_w = WORD_WIDTH * len(WORDS) + MARGIN * 2
-    total_h = ROW_HEIGHT + MARGIN * 2
-    pygame.draw.rect(screen, BG_COLOR, (0, 0, total_w, total_h))
+    pygame.draw.rect(screen, BG_COLOR, (0, 0, total_w, ROW_HEIGHT + MARGIN * 2))
 
     for i, word in enumerate(WORDS):
-        btn_rect = pygame.Rect(MARGIN + i * WORD_WIDTH, MARGIN, WORD_WIDTH, ROW_HEIGHT)
-        pygame.draw.rect(screen, BUTTON_COLOR, btn_rect)
+        color = BLINK_COLOR if (i == word_selector and blink_active) else TEXT_COLOR
+        surf = _font.render(word, True, color)
+        cx = MARGIN + WORD_WIDTH * i + WORD_WIDTH // 2
+        rect = surf.get_rect(center=(cx, MARGIN + ROW_HEIGHT // 2))
+        screen.blit(surf, rect)
 
-        # Symbol area (top): image or fallback letter
-        icon_rect = pygame.Rect(btn_rect.x, btn_rect.y + 6, btn_rect.width, ROW_HEIGHT // 2 - 6)
-        if i < len(_word_images) and _word_images[i] is not None:
-            img = _word_images[i]
-            iw, ih = img.get_size()
-            dest = (btn_rect.x + (btn_rect.width - iw) // 2, btn_rect.y + 8)
-            screen.blit(img, dest)
-        else:
-            _draw_fallback_icon(screen, icon_rect, word)
-
-        # Word label (bottom), white text
-        word_surf = _font.render(word, True, TEXT_COLOR)
-        word_rect = word_surf.get_rect(centerx=btn_rect.centerx, bottom=btn_rect.bottom - 8)
-        screen.blit(word_surf, word_rect)
-
-        # Selection border
-        if i == word_selector:
-            border_color = BLINK_COLOR if blink_active else SELECTOR_COLOR
-            pygame.draw.rect(screen, border_color, btn_rect, SELECTOR_THICKNESS)
+    sel_x = MARGIN + word_selector * WORD_WIDTH
+    pygame.draw.rect(screen, SELECTOR_COLOR,
+                     (sel_x, MARGIN, WORD_WIDTH, ROW_HEIGHT), SELECTOR_THICKNESS)
 
     if blink_active:
         blink_active = False
@@ -324,21 +269,16 @@ while running:
     interpreter.set_tensor(_input_details[0]["index"], _input_buf)
     interpreter.invoke()
     probs = interpreter.get_tensor(_output_details[0]["index"])[0]
-    probs = np.array(probs, dtype=np.float64)
-    probs[3] *= BACKGROUND_SCALE
-    probs /= probs.sum()
 
     blink_p, right_p, left_p, bg_p = probs[0], probs[1], probs[2], probs[3]
 
     print(f"blink={blink_p:.3f}  right={right_p:.3f}  left={left_p:.3f}  "
           f"background={bg_p:.3f}  |  sum={probs.sum():.3f}")
 
-    # ---- Decision logic (require clear win: left/right only when that side beats the other) ----
-    if left_p >= CONFIDENCE_THRESHOLD and right_p >= CONFIDENCE_THRESHOLD:
-        select_key("L" if left_p >= right_p else "R")
-    elif left_p >= CONFIDENCE_THRESHOLD and left_p > right_p:
+    # ---- Decision logic ----
+    if left_p >= CONFIDENCE_THRESHOLD:
         select_key("L")
-    elif right_p >= CONFIDENCE_THRESHOLD and right_p > left_p:
+    elif right_p >= CONFIDENCE_THRESHOLD:
         select_key("R")
     elif blink_p >= CONFIDENCE_THRESHOLD:
         select_key("b")

@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 import tensorflow as tf
 from sklearn.metrics import confusion_matrix, classification_report
-from sklearn.utils.class_weight import compute_class_weight
 
 from shared_dsp import features, NUM_FEATURES
 
@@ -256,21 +255,12 @@ def main():
     X_train, y_train, X_val, y_val = leave_one_file_out_split(file_data)
     print(f"  Training   samples: {X_train.shape[0]}")
     print(f"  Validation samples: {X_val.shape[0]}")
-    label_names = ["blink", "right", "left", "background"]
-    print("  Per-class training counts:")
-    for c in range(NUM_CLASSES):
-        count = np.sum(y_train == c)
-        print(f"    {label_names[c]:>11s}: {count}")
 
     print("\n[3/7] Building model ...")
     model = build_model()
     model.summary()
 
     print("\n[4/7] Training ...")
-    class_weights_array = compute_class_weight(
-        "balanced", classes=np.unique(y_train), y=y_train
-    )
-    class_weight = {c: float(class_weights_array[i]) for i, c in enumerate(np.unique(y_train))}
     early_stop = tf.keras.callbacks.EarlyStopping(
         patience=8, restore_best_weights=True
     )
@@ -279,7 +269,6 @@ def main():
         validation_data=(X_val, y_val),
         epochs=50,
         batch_size=32,
-        class_weight=class_weight,
         callbacks=[early_stop],
     )
 
