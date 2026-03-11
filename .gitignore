@@ -28,8 +28,9 @@ Thumbs.db
 *.keras
 brain_keyboard_saved_model/
 
-# Data (usually exclude large datasets)
-cursorselection_data/
+# Data - track CSV files but ignore OS metadata
+cursorselection_data/.DS_Store
+cursorselection_data/**/.DS_Store
 
 # Logs
 *.log
