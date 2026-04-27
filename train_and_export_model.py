@@ -27,7 +27,11 @@ WINDOW_SIZE = 2.0               # seconds
 STEP_SIZE = 1.0                 # seconds
 SAMPLES_PER_WINDOW = int(FS * WINDOW_SIZE)   # 512
 STEP_SAMPLES = int(FS * STEP_SIZE)           # 256
-NUM_FEATURES = 65
+# NUM_FEATURES is discovered at runtime (see discover_num_features() below) so
+# it always matches whatever the DSP block actually produces — currently 148
+# (4 channels × 37 features), not the legacy hard-coded 65, which silently
+# dropped AF8 and TP10.
+NUM_FEATURES = None
 NUM_CLASSES = 4
 
 CLASS_MAP = {
@@ -117,12 +121,23 @@ def features(raw_data):
 
 def extract_features_from_window(window_4ch):
     """
-    Flatten a (4, 512) window into 1-D, run features(), and return
-    the first 65 values as float32.
+    Flatten a (4, 512) window into 1-D, run features(), and return the
+    full feature vector as float32. NUM_FEATURES is discovered once in
+    main() so we no longer truncate to 65 (which dropped AF8 and TP10).
     """
     flat = window_4ch.T.flatten().tolist()  # 512 × 4 = 2048 values, 1-D
     feats = features(flat)
-    return np.array(feats[:NUM_FEATURES], dtype=np.float32)
+    return np.array(feats, dtype=np.float32)
+
+
+def discover_num_features():
+    """Run one dummy window through features() to learn its true output size."""
+    dummy = np.zeros((4, SAMPLES_PER_WINDOW), dtype=np.float64)
+    # Add a tiny non-zero perturbation so log10/skew don't hit degenerate paths.
+    dummy[:, 0] = 1.0
+    flat = dummy.T.flatten().tolist()
+    feats = features(flat)
+    return len(feats)
 
 
 # ---------------------------------------------------------------------------
@@ -281,9 +296,16 @@ def export_model(model):
 # ---------------------------------------------------------------------------
 
 def main():
+    global NUM_FEATURES
+
     print("=" * 60)
     print("Brain-Controlled Word Keyboard — Training Pipeline")
     print("=" * 60)
+
+    # --- Discover real feature count from the DSP block ---
+    NUM_FEATURES = discover_num_features()
+    print(f"\nDSP block produces {NUM_FEATURES} features per window "
+          f"(was previously truncated to 65, dropping AF8 + TP10).")
 
     # --- Data ---
     print("\n[1/7] Loading CSV files ...")

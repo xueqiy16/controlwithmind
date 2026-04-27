@@ -16,6 +16,7 @@ from timeit import default_timer as timer
 import subprocess
 import sys
 import time
+import os
 
 # macOS HID permissions: for pynput to simulate keystrokes system-wide,
 # the app running this script (Terminal, VS Code, iTerm, etc.) must be
@@ -27,8 +28,19 @@ wordSelector = 0  # index of the currently selected word
 selector_x = 0
 blink_active = False  # turns True on blink, resets after one draw cycle
 words = ["who", "what", "where", "when", "why", "how"]
-word_width = 90   # width of each word cell (enough for "where")
-selector_width = 5
+
+# UI layout
+CELL_WIDTH = 140
+CELL_HEIGHT = 220
+ICON_SIZE = 110
+CELL_MARGIN = 10
+TOP_PAD = 20
+
+# Colors
+BG_BLUE = (45, 110, 195)
+TEXT_WHITE = (255, 255, 255)
+TEXT_RED = (235, 40, 40)
+SELECTOR_WHITE = (255, 255, 255)
 
 keyboard = Controller()
 last_blink_time = 0.0
@@ -100,13 +112,11 @@ def select_key(dir):
     global selector_x, wordSelector, blink_active, last_blink_time
 
     if dir == "L":
-        if wordSelector > 0:
-            wordSelector -= 1
-        selector_x = wordSelector * word_width
+        wordSelector = (wordSelector - 1) % len(words)
+        selector_x = wordSelector * CELL_WIDTH
     elif dir == "R":
-        if wordSelector < len(words) - 1:
-            wordSelector += 1
-        selector_x = wordSelector * word_width
+        wordSelector = (wordSelector + 1) % len(words)
+        selector_x = wordSelector * CELL_WIDTH
     elif dir == "b":
         now = time.time()
         if now - last_blink_time < BLINK_COOLDOWN:
@@ -163,28 +173,62 @@ def features(raw_data):
 
     return output["features"]
 
+def load_word_icons():
+    """Load the 6 word PNGs from assets/word_images and make their white
+    backgrounds transparent so the blue UI shows through. Returns a dict
+    mapping word -> pygame.Surface scaled to ICON_SIZE x ICON_SIZE."""
+    icons = {}
+    icon_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "assets", "word_images")
+    for word in words:
+        path = os.path.join(icon_dir, f"{word}.png")
+        surf = pygame.image.load(path).convert_alpha()
+
+        # Replace near-white pixels with transparent so the icon sits on blue.
+        pixels = pygame.surfarray.pixels3d(surf)
+        alpha = pygame.surfarray.pixels_alpha(surf)
+        white_mask = (pixels[:, :, 0] > 235) & \
+                     (pixels[:, :, 1] > 235) & \
+                     (pixels[:, :, 2] > 235)
+        alpha[white_mask] = 0
+        del pixels, alpha  # release surfarray locks
+
+        icons[word] = pygame.transform.smoothscale(surf, (ICON_SIZE, ICON_SIZE))
+    return icons
+
+
 def draw_keyboard():
     global blink_active
 
-    row_height = 40
-    margin = 5
-    selector_color = (255, 0, 0)  # Red
+    screen.fill(BG_BLUE)
 
-    total_width = word_width * len(words) + margin * 2
-    pygame.draw.rect(screen, (255, 255, 255), (0, 0, total_width, row_height + margin * 2))
+    word_font = pygame.font.SysFont("Arial", 36, bold=True)
 
     for i, word in enumerate(words):
-        font = pygame.font.Font(None, 32)
-        if i == wordSelector and blink_active:
-            text_color = (255, 0, 0)
-        else:
-            text_color = (0, 0, 0)
-        text_surface = font.render(word, True, text_color)
-        cell_center_x = margin + word_width * i + word_width / 2
-        text_rect = text_surface.get_rect(center=(cell_center_x, margin + row_height / 2))
+        cell_x = CELL_MARGIN + i * CELL_WIDTH
+        cell_y = TOP_PAD
+        cell_rect = pygame.Rect(cell_x, cell_y, CELL_WIDTH, CELL_HEIGHT)
+
+        # Icon (centered in upper portion of the cell)
+        icon = word_icons[word]
+        icon_rect = icon.get_rect(
+            center=(cell_x + CELL_WIDTH // 2, cell_y + ICON_SIZE // 2 + 10)
+        )
+        screen.blit(icon, icon_rect)
+
+        # Word label (white normally, red when selected word is being chosen)
+        is_selected = (i == wordSelector)
+        text_color = TEXT_RED if (is_selected and blink_active) else TEXT_WHITE
+        text_surface = word_font.render(word, True, text_color)
+        text_rect = text_surface.get_rect(
+            center=(cell_x + CELL_WIDTH // 2, cell_y + ICON_SIZE + 50)
+        )
         screen.blit(text_surface, text_rect)
 
-    pygame.draw.rect(screen, selector_color, (margin + selector_x, margin, word_width, row_height), 2)
+        # White selection box around the currently selected cell
+        if is_selected:
+            pygame.draw.rect(screen, SELECTOR_WHITE, cell_rect, width=3,
+                             border_radius=4)
 
     if blink_active:
         blink_active = False
@@ -218,16 +262,15 @@ nr_samples = 1                                                  # nr_samples = n
 
 #Creating the game 
 pygame.init()
-screen_width = 800  # Adjust as needed
-screen_height = 400  # Adjust as needed
-white = (255, 255, 255)
-green = (0, 255, 0)
-blue = (0, 0, 128)
+screen_width = CELL_MARGIN * 2 + CELL_WIDTH * len(words)
+screen_height = TOP_PAD * 2 + CELL_HEIGHT
 screen = pygame.display.set_mode((screen_width, screen_height))
 pygame.display.set_caption("Virtual Word Keyboard")
 
-# Draw and flip immediately so the window shows the keyboard (not black) while waiting for EEG
-screen.fill(white)
+# Load icons once (white backgrounds become transparent)
+word_icons = load_word_icons()
+
+# Draw and flip immediately so the window shows the keyboard while waiting for EEG
 draw_keyboard()
 pygame.display.flip()
 
@@ -276,7 +319,11 @@ while running:
     all_samples = features(all_samples)
 
     #### Prepare Input for Model ####
-    input_samples = np.array(all_samples[:65], dtype=np.float32)
+    # Use the full feature vector the DSP block produces (148 = 4 channels × 37
+    # features) so AF8 and TP10 are not silently dropped. The model's input
+    # tensor is sized at training time, so we slice to whatever it expects.
+    expected_input_size = int(input_details[0]['shape'][1])
+    input_samples = np.array(all_samples[:expected_input_size], dtype=np.float32)
     input_samples = np.expand_dims(input_samples, axis=0)
 
     ### Run Inference ###
@@ -286,22 +333,25 @@ while running:
 
     ### Extract Probabilities ###
     # Match training CLASS_MAP: blink=0, right=1, left=2, background=3
-    blink       = output_data[0][0]
-    right       = output_data[0][1]
-    left        = output_data[0][2]
-    background  = output_data[0][3]
+    probs       = output_data[0]
+    blink       = probs[0]
+    right       = probs[1]
+    left        = probs[2]
+    background  = probs[3]
 
     print(f"blink={blink:.3f}  right={right:.3f}  left={left:.3f}  background={background:.3f}  |  sum={blink+right+left+background:.3f}")
 
     ### Decision Logic ###
-    if left >= confidence_threshold:
-        select_key("L")
-    elif right >= confidence_threshold:
-        select_key("R")
-    elif blink >= confidence_threshold:
-        select_key("b")
+    # Pick the single most likely class instead of an if/elif threshold ladder.
+    # The old code biased toward LEFT whenever both left and right crossed the
+    # threshold simultaneously (which is common with a 4-class softmax).
+    top = int(np.argmax(probs))
+    if probs[top] >= confidence_threshold:
+        if   top == 0: select_key("b")
+        elif top == 1: select_key("R")
+        elif top == 2: select_key("L")
+        # top == 3 (background) → do nothing
 
     # ---- Redraw every cycle ----
-    screen.fill(white)
     draw_keyboard()
     pygame.display.flip()

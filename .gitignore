@@ -34,3 +34,5 @@ cursorselection_data/**/.DS_Store
 
 # Logs
 *.log
+
+.venv/
