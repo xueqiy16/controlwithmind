@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Model files (optional - you may want to include these)
+*.tflite
+*.keras
+brain_keyboard_saved_model/
+
+# Data - track CSV files but ignore OS metadata
+cursorselection_data/.DS_Store
+cursorselection_data/**/.DS_Store
+
+# Logs
+*.log
+
+.venv/
