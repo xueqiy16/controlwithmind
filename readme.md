@@ -1,3 +1,18 @@
+
+# A Consumer EEG–Driven Word Keyboard for Assistive Communication
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+This repository contains the full source code and training data accompanying our research paper:
+
+> **A Consumer EEG–Driven Word Keyboard for Assistive Communication**  
+> Alexander Vicol, Xueqi Yang, Bingxuan Yang
+> *Supervised by Prof. Steve Mann*  
+> 39th IEEE International Symposium on Computer-Based Medical Systems (CBMS 2026), Limassol, Cyprus  
+> IEEE Xplore proceedings link: *coming soon*
+
+---
+
 Setup :D
 
 What this project does (so the steps make sense):
