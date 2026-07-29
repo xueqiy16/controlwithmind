@@ -1,6 +1,3 @@
-Here is a formatted `README.md` tailored specifically for your paper, **Control with Mind**. It updates the paper details, feature counts, and technical specifications according to your PDF while preserving the exact setup flow and structure of your original template.
-
-```markdown
 # Control with Mind: A Lightweight Consumer-EEG Framework for Assistive Communication
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
